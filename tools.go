@@ -135,7 +135,9 @@ func nodesTool() Tool {
 func (a *Agent) ToolsFor(ctx context.Context) []Tool {
 	tools := Tools()
 	if a.fleetReach(ctx) {
+		tools = withNodeArgument(tools)
 		tools = append(tools, nodesTool())
+		tools = append(tools, derraTools()...)
 	}
 	// External tools come last and namespaced, so nothing a third party
 	// declares can sit where a Terra tool sits (설계 §7.10 R3).
@@ -203,6 +205,10 @@ type Agent struct {
 	// provider, keyed by operation and input, so an identical repeat of a call
 	// the contract says must never run twice can be refused (see invoke).
 	dispatched map[string]*Error
+	// workdir, sleep and heartbeatEvery serve the Derra tools (derra.go).
+	workdir        string
+	sleep          func(ctx context.Context, wait time.Duration) bool
+	heartbeatEvery time.Duration
 }
 
 // Options configures an Agent.
@@ -227,6 +233,18 @@ type Options struct {
 	External       []ExternalTool
 	ExternalCaller ExternalCaller
 	Now            func() time.Time
+	// Workdir is the folder terra_derra_run copies to the node that runs the
+	// job when the call names no workdir of its own: the host's current folder
+	// (for the MCP server, the folder Claude Code runs in). Empty means a call
+	// must name one or say workspace "none".
+	Workdir string
+	// Sleep waits between polls of a job or a fetch, and reports false when ctx
+	// ended first. nil waits on a real timer; a test hands in one that moves
+	// its own clock instead of the wall clock.
+	Sleep func(ctx context.Context, wait time.Duration) bool
+	// HeartbeatEvery is how often a held folder claim is kept alive
+	// (HoldFolder). Zero means the Daemon's own one minute.
+	HeartbeatEvery time.Duration
 }
 
 // New returns an Agent over transport.
@@ -249,6 +267,7 @@ func New(transport Transport, options Options) *Agent {
 		external:       append([]ExternalTool(nil), options.External...),
 		externalCaller: options.ExternalCaller,
 		dispatched:     map[string]*Error{},
+		workdir:        options.Workdir, sleep: options.Sleep, heartbeatEvery: options.HeartbeatEvery,
 	}
 }
 
@@ -310,6 +329,10 @@ func (a *Agent) Call(ctx context.Context, name string, arguments json.RawMessage
 		return a.record(name, "", a.session(ctx))
 	case ToolNodes:
 		return a.record(name, "", a.nodes(ctx))
+	case ToolDerraRun:
+		return a.derraRun(ctx, arguments)
+	case ToolDerraFetch:
+		return a.derraFetch(ctx, arguments)
 	}
 	return a.record(name, "", ToolResult{Err: &Error{
 		Code:    CodeUnknownTool,
@@ -407,6 +430,7 @@ func (a *Agent) describe(ctx context.Context, arguments json.RawMessage) ToolRes
 
 type invokeArguments struct {
 	OperationID string          `json:"operationId"`
+	Node        string          `json:"node"`
 	Input       json.RawMessage `json:"input"`
 	Reason      string          `json:"reason"`
 }
@@ -417,7 +441,14 @@ func (a *Agent) invoke(ctx context.Context, arguments json.RawMessage) ToolResul
 		return a.record(ToolInvoke, "", ToolResult{Err: err})
 	}
 	operationID := strings.TrimSpace(parsed.OperationID)
-	detail := callDetail{input: parsed.Input}
+	node := strings.TrimSpace(parsed.Node)
+	detail := callDetail{input: parsed.Input, node: node}
+	if node != "" && !a.fleetReach(ctx) {
+		// The schema does not offer node to a credential that cannot reach
+		// another node; one that sends it anyway is refused here, before the
+		// Gateway is asked, with the same words terra_nodes uses.
+		return a.recordDetailed(detail, ToolInvoke, operationID, "", parsed.Reason, ToolResult{Err: reachExceeded()})
+	}
 	if operationID == "" {
 		return a.record(ToolInvoke, "", ToolResult{Err: &Error{
 			Code: CodeInvalidArguments, Message: "operationId is required",
@@ -499,7 +530,7 @@ func (a *Agent) invoke(ctx context.Context, arguments json.RawMessage) ToolResul
 	// 같은 호출을 되풀이하지 않는다 — 계약이 "다시 부르지 말라"고 한 operation은.
 	// 앞선 시도가 Gateway에 닿은 뒤 실패했다면(전송 오류·5xx) 그것이 실행됐는지
 	// 아무도 모르고, 되풀이는 그 모르는 것을 두 번 하는 일이다.
-	repeatKey := invokeKey(operationID, parsed.Input)
+	repeatKey := invokeKey(node+"|"+operationID, parsed.Input)
 	if previous, failed := a.dispatched[repeatKey]; failed && !AllowsRetry(operation) {
 		return a.recordDetailed(detail, ToolInvoke, operationID, judgement, parsed.Reason, ToolResult{Err: &Error{
 			Code: CodeRetryRefused,
@@ -509,7 +540,7 @@ func (a *Agent) invoke(ctx context.Context, arguments json.RawMessage) ToolResul
 		}})
 	}
 
-	response, traceID, invokeErr := a.client.Invoke(ctx, operationID, parsed.Input)
+	response, traceID, invokeErr := a.client.InvokeOn(ctx, node, operationID, parsed.Input)
 	if invokeErr != nil {
 		failure := asError(invokeErr)
 		if failure.Status == 0 || failure.Status >= 500 {
@@ -549,11 +580,7 @@ func (a *Agent) invoke(ctx context.Context, arguments json.RawMessage) ToolResul
 // to it, so a call to it is the model reaching for something it was not given.
 func (a *Agent) nodes(ctx context.Context) ToolResult {
 	if !a.fleetReach(ctx) {
-		return ToolResult{Err: &Error{
-			Code: CodeReachExceeded,
-			Message: "this credential reaches its own node only; ask a person for a grant with " +
-				"cluster reach (`terra agent grant --level fleet`) if the task needs another node",
-		}}
+		return ToolResult{Err: reachExceeded()}
 	}
 	nodes, err := a.client.Nodes(ctx)
 	if err != nil {
@@ -768,6 +795,7 @@ func (a *Agent) record(tool, operationID string, result ToolResult) ToolResult {
 // answer itself. Every part is optional — a call that failed before the
 // contract was read has only its input.
 type callDetail struct {
+	node       string
 	input      json.RawMessage
 	outputMode string
 	response   json.RawMessage
@@ -779,7 +807,7 @@ func (a *Agent) recordPlanned(detail callDetail, operationID string, judgement J
 	a.recorder.Record(Record{
 		Time: a.now().UTC(), Tool: ToolInvoke, OperationID: operationID, Reason: reason,
 		Decision: judgement.Decision, Judgement: judgement.Reason, Status: StatusPlanned,
-		InputSummary: summarizeInput(detail.input), OutputMode: detail.outputMode,
+		InputSummary: summarizeInput(detail.input), OutputMode: detail.outputMode, Node: detail.node,
 	})
 	return result
 }
@@ -804,6 +832,7 @@ func (a *Agent) recordDetailed(detail callDetail, tool, operationID string, judg
 
 		InputSummary: summarizeInput(detail.input),
 		OutputMode:   detail.outputMode,
+		Node:         detail.node,
 	}
 	if typed, ok := judgement.(Judgement); ok {
 		record.Decision = typed.Decision

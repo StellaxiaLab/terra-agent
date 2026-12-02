@@ -65,7 +65,7 @@ modules는 `ApprovalRequest.Operation`의 하위 필드를 직접 읽지 않는�
 | 그룹 | 심볼 = 값 |
 | --- | --- |
 | 기록 상태 | `StatusOK="ok"`, `StatusRefused="refused"`, `StatusError="error"`, `StatusPlanned="planned"` |
-| 메타 도구 이름 | `ToolSearch="terra_search_operations"`, `ToolDescribe="terra_describe_operation"`, `ToolInvoke="terra_invoke"`, `ToolSession="terra_session"`, `ToolNodes="terra_nodes"` |
+| 메타 도구 이름 | `ToolSearch="terra_search_operations"`, `ToolDescribe="terra_describe_operation"`, `ToolInvoke="terra_invoke"`, `ToolSession="terra_session"`, `ToolNodes="terra_nodes"`, `ToolDerraRun="terra_derra_run"`, `ToolDerraFetch="terra_derra_fetch"` (뒤 셋은 도달 범위가 cluster 이상일 때만 `ToolsFor`가 낸다; `terra_invoke`의 `node` 인자도 같다). `Options.Workdir`·`Sleep`·`HeartbeatEvery`, `Agent.HoldFolder`(폴더 점유), `Client.InvokeOn`(노드 지정 호출) |
 | 거절 코드 | `CodeUnknownTool`, `CodeInvalidArguments`, `CodeApprovalRequired`, `CodeApprovalDenied`, `CodeStreamUnsupported`, `CodeRetryRefused`, `CodeReachExceeded`, `CodeExternalFailed` (값은 `TERRA_` 접두 대문자 스네이크, 예: `TERRA_APPROVAL_REQUIRED`) |
 | 도달 범위 | `ReachLocal="local"`, `ReachNode="node"`, `ReachCluster="cluster"`, `ReachGlobal="global"` |
 | 외부 도구 | `ExternalToolPrefix="ext__"` |
