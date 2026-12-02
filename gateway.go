@@ -194,6 +194,22 @@ func (c *Client) Invoke(ctx context.Context, operationID string, input json.RawM
 	return c.raw(ctx, "POST", "/api/v1/operations/"+url.PathEscape(operationID)+"/invoke", input)
 }
 
+// InvokeOn is Invoke aimed at another node: the Gateway relays the call to that
+// node through the Master (POST /api/v1/nodes/{node}/operations/{id}/invoke).
+// An empty node is this node, exactly Invoke. The route is the Gateway's own,
+// so the credential's reach and the operation's permissions are judged there —
+// a second path would be a second gate.
+func (c *Client) InvokeOn(ctx context.Context, node, operationID string, input json.RawMessage) (json.RawMessage, string, error) {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return c.Invoke(ctx, operationID, input)
+	}
+	if len(input) == 0 {
+		input = json.RawMessage("{}")
+	}
+	return c.raw(ctx, "POST", "/api/v1/nodes/"+url.PathEscape(node)+"/operations/"+url.PathEscape(operationID)+"/invoke", input)
+}
+
 func (c *Client) get(ctx context.Context, path string, out any) error {
 	body, _, err := c.raw(ctx, "GET", path, nil)
 	if err != nil {

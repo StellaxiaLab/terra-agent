@@ -391,8 +391,9 @@ func TestTheFleetToolIsOfferedOnlyWhenTheCredentialReaches(t *testing.T) {
 			if got := strings.Contains(toolNames(tools), ToolNodes); got != row.offered {
 				t.Fatalf("tools = %s, terra_nodes offered = %v, want %v", toolNames(tools), got, row.offered)
 			}
-			// The four are always there, whatever the credential.
-			if len(tools) != len(Tools())+map[bool]int{true: 1, false: 0}[row.offered] {
+			// The four are always there, whatever the credential. A credential that
+			// reaches also gets terra_nodes and the two Derra tools.
+			if len(tools) != len(Tools())+map[bool]int{true: 3, false: 0}[row.offered] {
 				t.Fatalf("tools = %s", toolNames(tools))
 			}
 		})

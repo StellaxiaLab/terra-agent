@@ -14,6 +14,9 @@ type Record struct {
 	Time        time.Time `json:"time"`
 	Tool        string    `json:"tool"`
 	OperationID string    `json:"operationId,omitempty"`
+	// Node is the node a call was sent to when the caller named one (terra_invoke
+	// with node). Empty means this node.
+	Node     string   `json:"node,omitempty"`
 	Decision    Decision  `json:"decision,omitempty"`
 	Judgement   string    `json:"judgement,omitempty"`
 	Reason      string    `json:"reason,omitempty"`
